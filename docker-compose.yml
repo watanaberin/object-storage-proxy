@@ -1,0 +1,38 @@
+services:
+  storage-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: storage-proxy
+    ports:
+      - "${PORT:-8000}:8000"
+    volumes:
+      # Mount local storage directory
+      - ${LOCAL_STORAGE_PATH:-./storage}:/app/storage
+    environment:
+      # Storage Provider Configuration
+      - STORAGE_PROVIDER=${STORAGE_PROVIDER:-tencent}
+
+      # Access Credentials
+      - ACCESS_KEY=${ACCESS_KEY}
+      - SECRET_KEY=${SECRET_KEY}
+
+      # Local Storage Configuration (only used when STORAGE_PROVIDER=local)
+      - LOCAL_STORAGE_PATH=${LOCAL_STORAGE_PATH:-/app/storage}
+
+      # Server Configuration
+      - PORT=8000
+
+      # Pre-signed URL Settings
+      - DEFAULT_URL_EXPIRED_SECOND=${DEFAULT_URL_EXPIRED_SECOND:-1800}
+
+      # Request Limits
+      - MAX_UPLOAD_REQUESTS=${MAX_UPLOAD_REQUESTS:-50}
+      - MAX_DOWNLOAD_REQUESTS=${MAX_DOWNLOAD_REQUESTS:-50}
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import requests; requests.get('http://localhost:8000/health')" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
