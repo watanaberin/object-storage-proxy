@@ -114,3 +114,21 @@ def test_openapi_docs():
     assert "openapi" in data
     assert "info" in data
     assert "paths" in data
+
+
+def test_unified_download_missing_params():
+    """Test unified download endpoint with missing parameters."""
+    response = client.get("/api/storage/download")
+    assert response.status_code == 422  # Validation error
+
+
+def test_unified_upload_missing_params():
+    """Test unified upload endpoint with missing parameters."""
+    response = client.post("/api/storage/upload")
+    assert response.status_code == 422  # Validation error
+
+
+def test_unified_delete_missing_params():
+    """Test unified delete endpoint with missing parameters."""
+    response = client.delete("/api/storage/object")
+    assert response.status_code == 422  # Validation error

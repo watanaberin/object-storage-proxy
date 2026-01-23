@@ -7,7 +7,6 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.routers import presigned_router
-from app.routers.local import router as local_router
 from app.utils.exceptions import CommonException, common_exception_handler
 
 
@@ -60,7 +59,6 @@ app.add_exception_handler(CommonException, common_exception_handler)
 
 # Register routers with /api prefix
 app.include_router(presigned_router, prefix="/api")
-app.include_router(local_router, prefix="/api")
 
 
 @app.get("/health", tags=["Health"])

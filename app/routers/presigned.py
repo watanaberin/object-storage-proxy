@@ -1,13 +1,15 @@
 """Pre-signed URL router endpoints."""
 
+from pathlib import Path
 from typing import List
 import asyncio
-from fastapi import APIRouter, Query, Body, status, Depends
-from fastapi.responses import Response
+from fastapi import APIRouter, Query, Body, status, Depends, UploadFile, File
+from fastapi.responses import Response, FileResponse, RedirectResponse
 
-from app.config import settings
+from app.config import settings, StorageProvider
 from app.models.schemas import PreSignDto, PreSignResDto, ReqNumLimitType, ExtraOptions
 from app.services.base import BaseStorageService
+from app.services.local_storage import LocalStorageService
 from app.utils.dependencies import get_storage_service
 from app.utils.exceptions import CommonException, CommonCode
 
@@ -279,13 +281,13 @@ async def delete_object(
 ) -> Response:
     """
     Delete an object from storage.
-    
+
     Args:
         storage_service: Storage service dependency
         region: Storage region
         bucket: Bucket name
         object_key: Object key/path
-        
+
     Returns:
         Empty response with 204 status
     """
@@ -295,3 +297,177 @@ async def delete_object(
         object_key=object_key
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/storage/download",
+    summary="Download object",
+    description="Download an object directly. For local storage, streams the file. For cloud storage, redirects to pre-signed URL."
+)
+async def download_object(
+    storage_service: BaseStorageService = Depends(get_storage_service),
+    region: str = Query(..., description="Storage region"),
+    bucket: str = Query(..., description="Bucket name"),
+    object_key: str = Query(..., alias="objectKey", description="Object key/path"),
+    expired_second: int = Query(
+        default=None,
+        alias="expiredSecond",
+        description="Expiration time in seconds (for cloud storage)"
+    )
+):
+    """
+    Download an object from storage.
+
+    For local storage: Streams the file directly.
+    For cloud storage: Redirects to a pre-signed URL.
+
+    Args:
+        storage_service: Storage service dependency
+        region: Storage region
+        bucket: Bucket name
+        object_key: Object key/path
+        expired_second: Optional expiration time (cloud only)
+
+    Returns:
+        FileResponse for local, RedirectResponse for cloud
+    """
+    if settings.storage_provider == StorageProvider.LOCAL:
+        # Local storage: stream file directly
+        service = LocalStorageService()
+        file_path = service.get_file_path(bucket, region, object_key)
+
+        if not file_path.exists():
+            raise CommonException(
+                CommonCode.NOT_FOUND,
+                f"File not found: {object_key}",
+                status.HTTP_404_NOT_FOUND
+            )
+
+        return FileResponse(
+            path=file_path,
+            filename=Path(object_key).name,
+            media_type="application/octet-stream"
+        )
+    else:
+        # Cloud storage: redirect to pre-signed URL
+        extra_options = None
+        if expired_second is not None:
+            extra_options = ExtraOptions(expired_second=expired_second)
+
+        url = await storage_service.get_download_url(
+            bucket=bucket,
+            region=region,
+            object_key=object_key,
+            extra_options=extra_options
+        )
+        return RedirectResponse(url=url, status_code=status.HTTP_302_FOUND)
+
+
+@router.post(
+    "/storage/upload",
+    summary="Upload object",
+    description="Upload an object directly. Works for both local and cloud storage."
+)
+async def upload_object(
+    storage_service: BaseStorageService = Depends(get_storage_service),
+    region: str = Query(..., description="Storage region"),
+    bucket: str = Query(..., description="Bucket name"),
+    object_key: str = Query(..., alias="objectKey", description="Object key/path"),
+    file: UploadFile = File(..., description="File to upload")
+):
+    """
+    Upload an object to storage.
+
+    For local storage: Saves the file directly.
+    For cloud storage: Gets pre-signed URL, uploads file, returns result.
+
+    Args:
+        storage_service: Storage service dependency
+        region: Storage region
+        bucket: Bucket name
+        object_key: Object key/path
+        file: File to upload
+
+    Returns:
+        Upload result with status and object info
+    """
+    if settings.storage_provider == StorageProvider.LOCAL:
+        # Local storage: save file directly
+        service = LocalStorageService()
+        file_path = service.get_file_path(bucket, region, object_key)
+
+        # Ensure directory exists
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+
+        try:
+            raw_content = await file.read()
+            # UploadFile.read() always returns bytes, but type hint says bytes | str
+            content: bytes
+            if isinstance(raw_content, bytes):
+                content = raw_content
+            else:
+                content = raw_content.encode()
+            with open(file_path, "wb") as f:
+                f.write(content)
+
+            return {
+                "status": "success",
+                "message": "File uploaded successfully",
+                "bucket": bucket,
+                "region": region,
+                "object_key": object_key
+            }
+        except Exception as e:
+            raise CommonException(
+                CommonCode.UNKNOWN,
+                f"Failed to upload file: {str(e)}",
+                status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    else:
+        # Cloud storage: get pre-signed URL and upload
+        import httpx
+
+        url = await storage_service.get_upload_url(
+            bucket=bucket,
+            region=region,
+            object_key=object_key
+        )
+
+        try:
+            raw_content = await file.read()
+            # UploadFile.read() always returns bytes, but type hint says bytes | str
+            content: bytes
+            if isinstance(raw_content, bytes):
+                content = raw_content
+            else:
+                content = raw_content.encode()
+            content_type = file.content_type or "application/octet-stream"
+
+            async with httpx.AsyncClient() as client:
+                response = await client.put(
+                    url,
+                    content=content,
+                    headers={"Content-Type": content_type},
+                    timeout=300.0
+                )
+                response.raise_for_status()
+
+            return {
+                "status": "success",
+                "message": "File uploaded successfully",
+                "bucket": bucket,
+                "region": region,
+                "object_key": object_key
+            }
+        except httpx.HTTPStatusError as e:
+            raise CommonException(
+                CommonCode.UNKNOWN,
+                f"Failed to upload file to cloud storage: {e.response.status_code}",
+                status.HTTP_502_BAD_GATEWAY
+            )
+        except Exception as e:
+            raise CommonException(
+                CommonCode.UNKNOWN,
+                f"Failed to upload file: {str(e)}",
+                status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
